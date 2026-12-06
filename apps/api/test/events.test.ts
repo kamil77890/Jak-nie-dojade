@@ -15,7 +15,9 @@ describe("karta A — wydarzenia i mapa", () => {
 
     expect(response.statusCode).toBe(200);
     const events = response.json<EventSummary[]>();
-    expect(events).toHaveLength(3);
+    // Trzy kursy demo + wydarzenie testowe listy oczekujących (Etap IV).
+    expect(events).toHaveLength(4);
+    expect(events.map((event) => event.id)).toContain("waitlist-test");
     expect(events[0]).toMatchObject({
       id: "ic-7310-2026-11-21",
       relation: "Warszawa Wschodnia → Kraków Główny",

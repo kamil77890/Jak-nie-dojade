@@ -4,6 +4,7 @@ import {
   type CreateReservationInput,
   type PaymentStatus,
   type Reservation,
+  type ReservationDetailsResponse,
   type ReservationStatusResponse,
 } from "@pas/shared";
 import type { EventCatalog } from "./catalog";
@@ -121,6 +122,13 @@ export interface ReservationStats {
 }
 
 export class BookingService {
+  /**
+   * Etap IV: wołane w tej samej transakcji co każde wygaszenie rezerwacji — zwolnione
+   * miejsce od razu trafia do pierwszej osoby z listy oczekujących, zanim ktokolwiek
+   * inny zdąży je zarezerwować.
+   */
+  private afterExpire: ((nowIso: string) => void) | null = null;
+
   constructor(
     private readonly db: Db,
     private readonly catalog: EventCatalog,
@@ -128,6 +136,10 @@ export class BookingService {
     private readonly ttlMs: number,
     private readonly clock: () => number,
   ) {}
+
+  setAfterExpireHook(hook: ((nowIso: string) => void) | null): void {
+    this.afterExpire = hook;
+  }
 
   /**
    * Rezerwacja miejsca, idempotentna względem identycznego requestu (kryterium B1).
@@ -284,6 +296,29 @@ export class BookingService {
   }
 
   /**
+   * Etap IV: `GET /api/reservations/:id/details` — wszystko, czego potrzebuje ekran
+   * płatności otwarty z linku w mailu (bez stanu zapisanego w przeglądarce).
+   */
+  getDetails(reservationId: string): ReservationDetailsResponse {
+    const nowIso = new Date(this.clock()).toISOString();
+    return transaction(this.db, () => {
+      this.expireStale(nowIso);
+      const row = this.getRow(reservationId);
+      if (!row) throw new ReservationNotFoundError();
+      return {
+        reservationId: row.id,
+        eventId: row.event_id,
+        seatId: row.seat_id,
+        customerName: row.customer_name,
+        email: row.email,
+        expiresAt: row.expires_at,
+        amount: row.amount,
+        status: CLIENT_STATUS[row.status],
+      };
+    });
+  }
+
+  /**
    * Księguje płatność z webhooka w jednej transakcji: status, kod biletu i job e-mail.
    * O tym, czy klient zdążył, decyduje czas płatności u Stripe'a. Webhook może
    * dojść po `expiresAt`, choć klient zapłacił przed nim — wtedy bilet się należy,
@@ -387,15 +422,37 @@ export class BookingService {
     const nowIso = new Date(this.clock()).toISOString();
     return transaction(this.db, () => {
       this.expireStale(nowIso);
-      const rows = this.db
-        .prepare(
-          `SELECT seat_id FROM reservations
-           WHERE event_id = ? AND status IN ('active', 'purchased')
-           ORDER BY seat_id`,
-        )
-        .all(eventId) as unknown as Array<{ seat_id: string }>;
-      return rows.map((row) => row.seat_id);
+      return this.liveSeats(eventId);
     });
+  }
+
+  /** Zajęte miejsca i „wyprzedane” z jednego odczytu (Etap IV: `soldOut`). */
+  seatState(eventId: string): { takenSeats: string[]; seatCount: number; soldOut: boolean } {
+    const event = this.catalog.getEvent(eventId);
+    const seatCount = event ? event.wagons.reduce((count, wagon) => count + wagon.seats.length, 0) : 0;
+    const takenSeats = this.takenSeats(eventId);
+    return { takenSeats, seatCount, soldOut: seatCount > 0 && takenSeats.length >= seatCount };
+  }
+
+  /** Miejsca z aktywną albo kupioną rezerwacją — bez wygaszania (wołający trzyma transakcję). */
+  liveSeats(eventId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT seat_id FROM reservations
+         WHERE event_id = ? AND status IN ('active', 'purchased')
+         ORDER BY seat_id`,
+      )
+      .all(eventId) as unknown as Array<{ seat_id: string }>;
+    return rows.map((row) => row.seat_id);
+  }
+
+  /**
+   * Wygaszenie zaległych rezerwacji poza zwykłym odczytem — cykliczny przebieg listy
+   * oczekujących (bez ruchu w systemie miejsce i tak musi przejść dalej).
+   */
+  expireNow(): void {
+    const nowIso = new Date(this.clock()).toISOString();
+    transaction(this.db, () => this.expireStale(nowIso));
   }
 
   stats(): ReservationStats {
@@ -422,7 +479,11 @@ export class BookingService {
     });
   }
 
-  /** Leniwe wygaszanie: bez crona, każdy odczyt i zakup sprawdza czas. */
+  /**
+   * Leniwe wygaszanie: każdy odczyt i zakup sprawdza czas (od Etapu IV dodatkowo
+   * cykliczny przebieg listy oczekujących). Hook listy oczekujących działa w tej samej
+   * transakcji, więc zwolnione miejsce nie ma chwili „wolne dla wszystkich”.
+   */
   private expireStale(nowIso: string): void {
     this.db
       .prepare(
@@ -431,6 +492,7 @@ export class BookingService {
          WHERE status = 'active' AND expires_at <= ?`,
       )
       .run(nowIso);
+    this.afterExpire?.(nowIso);
   }
 
   private getRow(id: string): ReservationRow | null {

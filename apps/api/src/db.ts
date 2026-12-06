@@ -85,6 +85,39 @@ const SCHEMA = `
     welcome_pending INTEGER NOT NULL DEFAULT 0
   );
 
+  -- Etap IV: lista oczekujących. Oferta to zwykła rezerwacja z Etapu I
+  -- (reservation_id), a jej expires_at to offer_expires_at.
+  -- seq: kolejność zapisu w obrębie wydarzenia (pozycja = ranking wśród waiting).
+  CREATE TABLE IF NOT EXISTS waitlist_entries (
+    id               TEXT PRIMARY KEY,
+    event_id         TEXT NOT NULL,
+    email            TEXT NOT NULL,
+    customer_name    TEXT NOT NULL,
+    status           TEXT NOT NULL CHECK (status IN ('waiting', 'offered', 'done', 'missed', 'left')),
+    seq              INTEGER NOT NULL,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    reservation_id   TEXT,
+    offered_at       TEXT,
+    offer_expires_at TEXT,
+    -- Identyfikator maila z ofertą u dostawcy (Resend) — po nim webhook email.bounced
+    -- znajduje wpis.
+    offer_email_id   TEXT,
+    offer_mail_sent_at TEXT,
+    -- Dlaczego missed: 'expired' (nie zapłacił na czas) albo 'bounced' (mail nie doszedł).
+    missed_reason    TEXT
+  );
+
+  -- Jeden żywy wpis (czeka albo ma ofertę) na e-mail i wydarzenie: powtórny zapis
+  -- dostaje ten sam wpis (IV.A1). Baza pilnuje tego także przy równoległych requestach.
+  CREATE UNIQUE INDEX IF NOT EXISTS waitlist_one_live_entry
+    ON waitlist_entries(event_id, email)
+    WHERE status IN ('waiting', 'offered');
+
+  CREATE INDEX IF NOT EXISTS waitlist_queue_idx ON waitlist_entries(event_id, status, seq);
+  CREATE INDEX IF NOT EXISTS waitlist_reservation_idx ON waitlist_entries(reservation_id);
+  CREATE INDEX IF NOT EXISTS waitlist_email_id_idx ON waitlist_entries(offer_email_id);
+
   -- Zdarzenia webhooka już przetworzone. Stripe dostarcza „co najmniej raz”.
   CREATE TABLE IF NOT EXISTS stripe_events (
     id          TEXT PRIMARY KEY,

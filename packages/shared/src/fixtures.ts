@@ -59,11 +59,37 @@ export const EVENTS: Event[] = [
   }),
 ];
 
+/**
+ * Etap IV: wydarzenie testowe prowadzącego — dokładnie dwa miejsca w jednym wagonie,
+ * żeby szybko je wyprzedać i sprawdzić listę oczekujących.
+ */
+export const WAITLIST_TEST_EVENT_ID = "waitlist-test";
+
+EVENTS.push({
+  id: WAITLIST_TEST_EVENT_ID,
+  relation: "Kurs testowy listy oczekujących (2 miejsca)",
+  date: "2026-12-20",
+  departureTime: "12:00",
+  arrivalTime: "13:00",
+  price: SEAT_PRICE,
+  wagons: [
+    {
+      id: "1",
+      number: 1,
+      seats: [
+        { id: "1-1", number: 1, position: "window" },
+        { id: "1-2", number: 2, position: "aisle" },
+      ],
+    },
+  ],
+});
+
 export const EVENT_SUMMARIES: EventSummary[] = EVENTS.map(({ wagons: _wagons, ...summary }) => summary);
 
 export const DEMO_WAGON_NUMBERS = WAGON_NUMBERS;
 export const DEMO_SEATS_PER_WAGON = SEATS_PER_WAGON;
-export const DEMO_SEAT_COUNT = EVENTS.length * WAGON_NUMBERS.length * SEATS_PER_WAGON;
+/** Miejsca w kursach demo (bez wydarzenia testowego listy oczekujących). */
+export const DEMO_SEAT_COUNT = (EVENTS.length - 1) * WAGON_NUMBERS.length * SEATS_PER_WAGON;
 
 export function getEventById(eventId: string): Event | undefined {
   return EVENTS.find((event) => event.id === eventId);

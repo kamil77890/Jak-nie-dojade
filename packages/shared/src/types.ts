@@ -38,6 +38,8 @@ export interface EventListItem extends EventSummary {
   wagonCount: number;
   seatCount: number;
   freeSeats: number;
+  /** Etap IV: każde miejsce kupione albo z ważną rezerwacją. */
+  soldOut: boolean;
 }
 
 export type ReservationStatus = "active" | "purchased" | "expired";
@@ -96,6 +98,21 @@ export interface ReservationStatusResponse {
   code?: string;
 }
 
+/**
+ * Etap IV: `GET /api/reservations/:id/details` — dane potrzebne, żeby otworzyć płatność
+ * z samego linku (mail z ofertą z listy oczekujących), bez stanu zapisanego w przeglądarce.
+ */
+export interface ReservationDetailsResponse {
+  reservationId: string;
+  eventId: string;
+  seatId: string;
+  customerName: string;
+  email: string;
+  expiresAt: string;
+  amount: number;
+  status: PaymentStatus;
+}
+
 /** `GET /api/loyalty?email=…` — saldo punktowe klienta (źródło: Voucherify). */
 export interface LoyaltyResponse {
   email: string;
@@ -126,11 +143,44 @@ export interface ReservationView {
 export interface EventDetailResponse {
   event: Event;
   takenSeats: string[];
+  /** Etap IV: każde miejsce kupione albo z ważną rezerwacją. */
+  soldOut: boolean;
+}
+
+/** Etap IV: stan wpisu na liście oczekujących. */
+export type WaitlistStatus = "waiting" | "offered" | "done" | "missed" | "left";
+
+/** `POST /api/events/:id/waitlist`. */
+export interface JoinWaitlistInput {
+  email: string;
+  customerName: string;
+}
+
+/** `POST /api/events/:id/waitlist` — `position` liczy się od 1. */
+export interface JoinWaitlistResponse {
+  waitlistId: string;
+  position: number;
+}
+
+/**
+ * `GET /api/waitlist/:id` i `DELETE /api/waitlist/:id`.
+ * `position` — miejsce w kolejce (od 1) przy `waiting`; przy innych statusach 0.
+ * `reservationId` i `offerExpiresAt` — przy `offered` (oraz `done`/`missed` po ofercie).
+ */
+export interface WaitlistEntryResponse {
+  waitlistId: string;
+  eventId: string;
+  status: WaitlistStatus;
+  position: number;
+  reservationId?: string;
+  offerExpiresAt?: string;
 }
 
 export type ApiErrorCode =
   | "VALIDATION_ERROR"
   | "EVENT_NOT_FOUND"
+  | "EVENT_NOT_SOLD_OUT"
+  | "WAITLIST_ENTRY_NOT_FOUND"
   | "EVENT_OR_SEAT_NOT_FOUND"
   | "SEAT_UNAVAILABLE"
   | "RESERVATION_NOT_FOUND"
@@ -248,6 +298,15 @@ export interface OpsStatus {
   };
   /** Etap III: dostawca punktów, budżet wywołań Voucherify i cache salda. */
   loyalty?: LoyaltyOpsSnapshot;
+  /** Etap IV: wpisy listy oczekujących wg statusu i ostatni przebieg. */
+  waitlist?: {
+    waiting: number;
+    offered: number;
+    done: number;
+    missed: number;
+    left: number;
+    lastRunAt: string | null;
+  };
 }
 
 /** Budżet wywołań zewnętrznego API w oknie przesuwnym (Voucherify Sandbox: 100/h). */

@@ -24,6 +24,22 @@ export class EventNotFoundError extends HttpError {
   }
 }
 
+export class EventNotSoldOutError extends HttpError {
+  constructor() {
+    super(
+      409,
+      "EVENT_NOT_SOLD_OUT",
+      "Na ten kurs są jeszcze wolne miejsca — zarezerwuj miejsce zamiast zapisu na listę.",
+    );
+  }
+}
+
+export class WaitlistEntryNotFoundError extends HttpError {
+  constructor() {
+    super(404, "WAITLIST_ENTRY_NOT_FOUND", "Nie znaleziono wpisu na liście oczekujących.");
+  }
+}
+
 export class EventOrSeatNotFoundError extends HttpError {
   constructor() {
     super(404, "EVENT_OR_SEAT_NOT_FOUND", "Nie znaleziono kursu lub miejsca.");

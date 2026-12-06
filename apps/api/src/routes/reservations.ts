@@ -4,6 +4,7 @@ import type {
   CreateReservationResponse,
   LoyaltyResponse,
   PurchaseResponse,
+  ReservationDetailsResponse,
   ReservationStatusResponse,
 } from "@pas/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -67,6 +68,15 @@ export function registerReservationRoutes(
     { preHandler: dependencies.readGuards },
     async (request): Promise<ReservationStatusResponse> => {
       return dependencies.bookings.getStatus(readReservationId(request.params.id));
+    },
+  );
+
+  // Etap IV: ekran płatności otwarty z linku w mailu z ofertą (lista oczekujących).
+  app.get<{ Params: { id: string } }>(
+    "/api/reservations/:id/details",
+    { preHandler: dependencies.readGuards },
+    async (request): Promise<ReservationDetailsResponse> => {
+      return dependencies.bookings.getDetails(readReservationId(request.params.id));
     },
   );
 

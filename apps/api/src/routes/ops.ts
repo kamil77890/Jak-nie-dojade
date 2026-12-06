@@ -1,4 +1,10 @@
-import type { LoyaltyOpsSnapshot, MailMessageView, OpsSnapshot, OpsStatus } from "@pas/shared";
+import {
+  WAITLIST_TEST_EVENT_ID,
+  type LoyaltyOpsSnapshot,
+  type MailMessageView,
+  type OpsSnapshot,
+  type OpsStatus,
+} from "@pas/shared";
 import type { FastifyInstance } from "fastify";
 import type { BookingService } from "../booking";
 import type { AppConfig } from "../config";
@@ -7,6 +13,7 @@ import type { GuardState } from "../guards";
 import type { JobQueue } from "../jobs";
 import type { MailAdmin } from "../mail";
 import type { CircuitBreaker } from "../resilience";
+import type { WaitlistPromoter, WaitlistService } from "../waitlist";
 import type { TicketMailWorker } from "../worker";
 import type { Guard } from "./events";
 
@@ -23,6 +30,9 @@ interface OpsDependencies {
   readGuards: Guard[];
   /** Budżet Voucherify i cache salda (Etap III). */
   loyalty?: () => LoyaltyOpsSnapshot;
+  /** Etap IV: lista oczekujących. */
+  waitlist?: WaitlistService;
+  waitlistPromoter?: WaitlistPromoter;
 }
 
 const MAIL_MODES = new Set(["healthy", "slow", "down", "flaky"]);
@@ -57,8 +67,26 @@ export function registerOpsRoutes(app: FastifyInstance, dependencies: OpsDepende
         lastModeChangeAt: mail?.lastModeChangeAt ?? null,
       },
       ...(dependencies.loyalty ? { loyalty: dependencies.loyalty() } : {}),
+      ...(dependencies.waitlist
+        ? {
+            waitlist: {
+              ...dependencies.waitlist.stats(),
+              lastRunAt: dependencies.waitlistPromoter?.snapshot().lastRunAt ?? null,
+            },
+          }
+        : {}),
     };
   };
+
+  // Etap IV: czysty start scenariusza prowadzącego — lista i rezerwacje wydarzenia
+  // testowego wracają do zera (tylko `waitlist-test`, nigdy prawdziwe kursy).
+  app.post<{ Params: { id: string } }>("/api/ops/waitlist/:id/reset", async (request) => {
+    if (!dependencies.waitlist) throw new HttpError(404, "NOT_FOUND", "Nie znaleziono zasobu.");
+    if (request.params.id !== WAITLIST_TEST_EVENT_ID) {
+      throw new ValidationError("Reset jest dostępny tylko dla wydarzenia testowego waitlist-test.");
+    }
+    return { ok: true, ...dependencies.waitlist.resetEvent(request.params.id) };
+  });
 
   app.get("/api/ops/status", { preHandler: dependencies.readGuards }, async () => buildStatus());
 
