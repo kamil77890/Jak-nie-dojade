@@ -19,12 +19,13 @@ export function registerEventRoutes(
   app.get("/api/events", { preHandler: dependencies.readGuards }, async (): Promise<EventListItem[]> => {
     return dependencies.catalog.list().map((summary) => {
       const wagons = dependencies.catalog.getEvent(summary.id)?.wagons ?? [];
-      const seatCount = wagons.reduce((count, wagon) => count + wagon.seats.length, 0);
+      const state = dependencies.bookings.seatState(summary.id);
       return {
         ...summary,
         wagonCount: wagons.length,
-        seatCount,
-        freeSeats: seatCount - dependencies.bookings.takenSeats(summary.id).length,
+        seatCount: state.seatCount,
+        freeSeats: Math.max(0, state.seatCount - state.takenSeats.length),
+        soldOut: state.soldOut,
       };
     });
   });
@@ -36,9 +37,11 @@ export function registerEventRoutes(
       const event = dependencies.catalog.getEvent(request.params.id);
       if (!event) throw new EventNotFoundError();
 
+      const state = dependencies.bookings.seatState(event.id);
       return {
         event,
-        takenSeats: dependencies.bookings.takenSeats(event.id),
+        takenSeats: state.takenSeats,
+        soldOut: state.soldOut,
       };
     },
   );

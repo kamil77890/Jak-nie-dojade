@@ -12,6 +12,7 @@ import { ErrorPanel, InlineAlert, LoadingBlock } from "../components/Feedback";
 import { ArrowLeft, ArrowRight, Refresh } from "../components/Icons";
 import { SeatMap } from "../components/SeatMap";
 import { TrainBadge } from "../components/TrainBadge";
+import { WaitlistPanel } from "../components/WaitlistPanel";
 import { getEvent } from "../lib/api";
 import { describeApiError } from "../lib/errors";
 import { freeSeatsWord, splitRelation, toSummary, weekdayPl } from "../lib/format";
@@ -124,7 +125,7 @@ export function EventPage() {
     );
   }
 
-  const { event, takenSeats } = data;
+  const { event, takenSeats, soldOut } = data;
   const { from, to } = splitRelation(event.relation);
   const taken = new Set(takenSeats);
   const wagon = event.wagons.find((item) => item.id === wagonId) ?? event.wagons[0];
@@ -238,6 +239,12 @@ export function EventPage() {
         <InlineAlert tone="warning">
           Nie udało się odświeżyć planu: {refreshError} Widzisz ostatni znany stan.
         </InlineAlert>
+      ) : null}
+
+      {soldOut ? (
+        <div className="mt-6">
+          <WaitlistPanel eventId={event.id} onSeatsFreed={() => void load("refresh")} />
+        </div>
       ) : null}
 
       <div className="mt-6">

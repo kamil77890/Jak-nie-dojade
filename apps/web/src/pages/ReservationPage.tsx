@@ -1,15 +1,15 @@
 import { formatCountdown, formatSeatLabel, type ReservationView } from "@pas/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
-import { EmptyPanel } from "../components/Feedback";
+import { EmptyPanel, LoadingBlock } from "../components/Feedback";
 import { ArrowLeft, ArrowRight } from "../components/Icons";
 import { PurchasePanel } from "../components/PurchasePanel";
 import { TripSummary } from "../components/TripSummary";
-import { getReservationStatus } from "../lib/api";
+import { getEvent, getReservationDetails, getReservationStatus } from "../lib/api";
 import { RESERVATION_EXPIRED_MESSAGE } from "../lib/errors";
-import { timeFromIso } from "../lib/format";
+import { timeFromIso, toSummary } from "../lib/format";
 import { EASE, gsap, useGsap } from "../lib/motion";
-import { loadReservation, loadTicket } from "../lib/session";
+import { loadReservation, loadTicket, saveReservation } from "../lib/session";
 import { useCountdown, useDocumentTitle } from "../hooks/useCountdown";
 import { PurchaseSteps } from "../components/PurchaseSteps";
 
@@ -23,13 +23,47 @@ export function ReservationPage({ cancelled = false }: { cancelled?: boolean }) 
   const navigate = useNavigate();
   const root = useRef<HTMLDivElement>(null);
 
-  const [reservation] = useState<ReservationView | null>(() => {
+  const [reservation, setReservation] = useState<ReservationView | null>(() => {
     const state = location.state as { reservation?: ReservationView } | null;
     return state?.reservation ?? loadReservation(reservationId);
   });
-  const [totalMs] = useState(() =>
+  // Etap IV: link z maila z ofertą (lista oczekujących) otwiera się w karcie, która nie
+  // pamięta rezerwacji — wtedy dane bierzemy z API.
+  const [fetching, setFetching] = useState(() => reservation === null);
+  const [totalMs, setTotalMs] = useState(() =>
     reservation ? Math.max(1, new Date(reservation.expiresAt).getTime() - Date.now()) : 1,
   );
+
+  useEffect(() => {
+    if (reservation) return;
+    let alive = true;
+    (async () => {
+      try {
+        const details = await getReservationDetails(reservationId);
+        const { event } = await getEvent(details.eventId);
+        const view: ReservationView = {
+          reservationId: details.reservationId,
+          expiresAt: details.expiresAt,
+          event: toSummary(event),
+          seatId: details.seatId,
+          customerName: details.customerName,
+          email: details.email,
+          amount: details.amount,
+        };
+        if (!alive) return;
+        saveReservation(view);
+        setTotalMs(Math.max(1, new Date(view.expiresAt).getTime() - Date.now()));
+        setReservation(view);
+      } catch {
+        // 404 albo brak sieci: zostaje panel „Ta karta nie pamięta rezerwacji”.
+      } finally {
+        if (alive) setFetching(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [reservation, reservationId]);
 
   // Bilet z tej rezerwacji już jest — np. po „Wstecz” z ekranu biletu.
   const [ticket] = useState(() => loadTicket(reservationId));
@@ -72,6 +106,14 @@ export function ReservationPage({ cancelled = false }: { cancelled?: boolean }) 
     },
     [],
   );
+
+  if (!reservation && fetching) {
+    return (
+      <div className="mx-auto max-w-[760px] px-4 py-16 sm:px-8">
+        <LoadingBlock label="Wczytujemy rezerwację…" />
+      </div>
+    );
+  }
 
   if (!reservation) {
     return (

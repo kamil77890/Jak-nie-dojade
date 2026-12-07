@@ -70,7 +70,7 @@ async function pay(reservationId: string): Promise<void> {
   expect(response.statusCode).toBe(200);
 }
 
-describe("III.B3 — dwa równoległe checkouty na jednym saldzie", () => {
+describe("III.B2 — dwa równoległe checkouty na jednym saldzie", () => {
   it("dostawca DOPUSZCZA saldo ujemne: 5 prób → zawsze jeden 200 i jeden 409, saldo nigdy < 0", async () => {
     const provider = new CountingLoyaltyProvider({ allowNegative: true });
     ctx = await createTestContext({ loyaltyProvider: provider });
@@ -153,7 +153,7 @@ describe("III.B3 — dwa równoległe checkouty na jednym saldzie", () => {
 /** Wyszukiwanie kart z panelu jest domyślnie wyłączone (oszczędza limit 100/h). */
 const LOOKUP = { loyalty: { lookupUnknownCards: true } };
 
-describe("III.A2 — Voucherify jako źródło prawdy (karta z panelu, świeżość salda)", () => {
+describe("karta A — Voucherify jako źródło prawdy (karta z panelu, świeżość salda)", () => {
   it("karta założona w panelu z 3000 pkt: GET pokazuje 3000, checkout 2000 → 200, bez bonusu", async () => {
     const provider = new CountingLoyaltyProvider();
     provider.seedCard("kasa@example.com", 3000);

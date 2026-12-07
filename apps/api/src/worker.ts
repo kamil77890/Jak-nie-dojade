@@ -11,6 +11,7 @@ import { LoyaltyThrottledError, type LoyaltyService } from "./loyalty";
 import { LoyaltyUnavailableError } from "./errors";
 import { MailDeliveryError, type Mailer, type TicketMail } from "./mail";
 import { CircuitBreaker, CircuitOpenError, withRetry } from "./resilience";
+import { SEND_WAITLIST_OFFER_TASK, type WaitlistOffer, type WaitlistService } from "./waitlist";
 
 interface WorkerDependencies {
   queue: JobQueue;
@@ -19,6 +20,8 @@ interface WorkerDependencies {
   mailer: Mailer;
   breaker: CircuitBreaker;
   loyalty: LoyaltyService;
+  /** Etap IV: oferty miejsc z listy oczekujących. */
+  waitlist?: WaitlistService;
   config: AppConfig;
   clock: () => number;
 }
@@ -80,6 +83,12 @@ export class TicketMailWorker {
         // obsługi niżej — backoff, czekanie na limit wywołań albo DLQ w /lab.
         const refund = readRefundInput(job);
         await this.dependencies.loyalty.awardPoints(refund.email, refund.points);
+        queue.ack(job.id);
+        this.processed += 1;
+        return true;
+      }
+      if (job.task === SEND_WAITLIST_OFFER_TASK) {
+        await this.sendWaitlistOffer(job);
         queue.ack(job.id);
         this.processed += 1;
         return true;
@@ -186,6 +195,67 @@ export class TicketMailWorker {
     return Math.min(worker.loyaltyRetryMaxMs, Math.max(worker.loyaltyRetryBaseMs, Math.round(age / 2)));
   }
 
+  /**
+   * Etap IV, karta C: mail z ofertą miejsca. Oferta, która już nie jest ważna (osoba się
+   * wypisała, minął czas, kupiła), nie dostaje maila. Trwały błąd wysyłki (zły adres)
+   * oznacza mail jako niedoręczony — oferta od razu przechodzi do następnej osoby.
+   * Odbicie zgłoszone później przez Resend obsługuje webhook `email.bounced`.
+   */
+  private async sendWaitlistOffer(job: JobRecord): Promise<void> {
+    const { waitlist, config } = this.dependencies;
+    const waitlistId = typeof job.input.waitlistId === "string" ? job.input.waitlistId : "";
+    if (!waitlist || !waitlistId) throw new UnsupportedJobError("Job oferty bez waitlistId.");
+    if (job.input.mailSentAt !== undefined) return;
+
+    const offer = waitlist.offerFor(waitlistId);
+    if (!offer) return;
+
+    // Bez Resenda (dev, testy) nikt nie przyśle webhooka o odbiciu — adres testowy
+    // bounced@resend.dev zachowuje się wtedy tak, jak w Resendzie: mail nie dochodzi.
+    if (!config.resend.apiKey && BOUNCED_TEST_ADDRESS.test(offer.email)) {
+      waitlist.markBounced({ waitlistId });
+      return;
+    }
+
+    const message = this.composeOffer(offer);
+    try {
+      const result = await withRetry(
+        () => this.dependencies.breaker.fire(() => this.dependencies.mailer.send(message, job.id)),
+        {
+          attempts: config.mail.retryAttempts,
+          baseDelayMs: config.mail.retryBaseDelayMs,
+          shouldRetry: (error) =>
+            !(error instanceof CircuitOpenError) &&
+            (!(error instanceof MailDeliveryError) || error.retryable),
+          onRetry: (error) => {
+            this.lastError = error instanceof Error ? error.message : String(error);
+          },
+        },
+      );
+      waitlist.recordOfferMail(waitlistId, result.id);
+      this.dependencies.queue.patchInput(job.id, { mailSentAt: new Date(this.dependencies.clock()).toISOString() });
+    } catch (error) {
+      if (error instanceof MailDeliveryError && !error.retryable) {
+        waitlist.markBounced({ waitlistId });
+      }
+      throw error;
+    }
+  }
+
+  private composeOffer(offer: WaitlistOffer): TicketMail {
+    const event = this.dependencies.catalog.getEvent(offer.eventId);
+    if (!event) throw new MissingReservationError("Wydarzenie z oferty już nie istnieje.");
+    const base = this.dependencies.config.payments.publicUrl.replace(/\/+$/, "");
+    return buildWaitlistOfferMail(offer, {
+      relation: event.relation,
+      date: formatEventDate(event.date),
+      departureTime: event.departureTime,
+      seatLabel: formatSeatLabel(offer.seatId),
+      amount: event.price,
+      paymentUrl: `${base}/reservations/${encodeURIComponent(offer.reservationId)}`,
+    });
+  }
+
   /** Naliczanie punktów jest idempotentne: znacznik w bazie i ponowna próba joba. */
   private async awardPoints(job: JobRecord): Promise<void> {
     const reservationId =
@@ -240,6 +310,57 @@ export class TicketMailWorker {
 }
 
 class MissingReservationError extends Error {}
+
+/** Adres testowy Resenda, na który mail nigdy nie dochodzi (także z etykietą po +). */
+const BOUNCED_TEST_ADDRESS = /^bounced(\+[^@]*)?@resend\.dev$/i;
+
+/** Godzina w strefie sklepu — do kiedy miejsce czeka. */
+function formatWarsawTime(iso: string): string {
+  return new Intl.DateTimeFormat("pl-PL", {
+    timeZone: "Europe/Warsaw",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(new Date(iso));
+}
+
+export function buildWaitlistOfferMail(
+  offer: WaitlistOffer,
+  details: {
+    relation: string;
+    date: string;
+    departureTime: string;
+    seatLabel: string;
+    amount: number;
+    paymentUrl: string;
+  },
+): TicketMail {
+  const until = formatWarsawTime(offer.offerExpiresAt);
+  return {
+    to: offer.email,
+    reservationId: offer.reservationId,
+    tags: { waitlist_id: offer.waitlistId.replace(/[^A-Za-z0-9_-]/g, "") },
+    subject: `Zwolniło się miejsce: ${details.relation} — czeka do ${until}`,
+    text: [
+      `Dzień dobry, ${offer.customerName}!`,
+      "",
+      "Na kursie, na który czekasz, zwolniło się miejsce. Zarezerwowaliśmy je dla Ciebie.",
+      "",
+      `Kurs: ${details.relation}`,
+      `Data: ${details.date}`,
+      `Odjazd: ${details.departureTime}`,
+      `Miejsce: ${details.seatLabel}`,
+      `Cena: ${formatPln(details.amount)} (możesz zapłacić częściowo punktami)`,
+      "",
+      `Miejsce czeka na Ciebie do ${until} (czas polski).`,
+      `Zapłać tutaj: ${details.paymentUrl}`,
+      "",
+      "Jeśli nie zapłacisz do tej godziny, miejsce dostanie następna osoba z listy.",
+      "",
+      "PAS / Kasa biletowa",
+    ].join("\n"),
+  };
+}
 
 /** Wejście joba zwrotu punktów; zły kształt to błąd trwały (od razu DLQ, bez prób). */
 function readRefundInput(job: JobRecord): { email: string; points: number } {

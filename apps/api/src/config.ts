@@ -85,7 +85,7 @@ export interface AppConfig {
     lookupUnknownCards: boolean;
   };
   /**
-   * Zwrot punktów porzuconych sesji (III.B4): co `intervalMs` sesje z punktami, których
+   * Zwrot punktów porzuconych sesji (III.B3): co `intervalMs` sesje z punktami, których
    * rezerwacja wygasła, są wygaszane w Stripe, a punkty wracają na kartę.
    */
   pointsSweep: {
@@ -93,8 +93,18 @@ export interface AppConfig {
     intervalMs: number;
     batchSize: number;
   };
+  /**
+   * Lista oczekujących (Etap IV): co `intervalMs` wygaszamy zaległe rezerwacje i dajemy
+   * zwolnione miejsca pierwszym osobom z kolejki — także bez żadnego ruchu w systemie.
+   */
+  waitlist: {
+    enabled: boolean;
+    intervalMs: number;
+  };
   /** Wysyłka maili przez Resend (Etap III). Bez klucza zostaje mock HTTP z Etapu I. */
   resend: {
+    /** whsec_… endpointu webhooka w panelu Resend (Etap IV: email.bounced). */
+    webhookSecret: string | null;
     apiKey: string | null;
     from: string;
     apiUrl: string;
@@ -135,6 +145,8 @@ export interface AppConfig {
      */
     pointsCheckoutIp: BucketConfig;
     pointsCheckoutEmail: BucketConfig;
+    /** `POST /api/events/:id/waitlist` per IP (IV.A3: 200 zapisów w minutę → 429). */
+    waitlist: BucketConfig;
   };
   bulkhead: {
     waitTimeoutMs: number;
@@ -253,7 +265,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
         reserveCheckout: readInt(env, "VOUCHERIFY_RESERVE_CHECKOUT", 55, 0),
         // 10 s: zmiana salda w panelu Voucherify jest widoczna w sklepie najpóźniej po 10 s.
         balanceCacheTtlMs: readInt(env, "LOYALTY_BALANCE_CACHE_SECONDS", 10, 0) * 1000,
-        balanceStaleTtlMs: readInt(env, "LOYALTY_BALANCE_STALE_SECONDS", 600, 0) * 1000,
+        // 2 h: każda zmiana salda przechodzi przez nas i nadpisuje cache, więc stare saldo
+        // jest prawdziwe, chyba że ktoś zmienił kartę w panelu. Przy wyczerpanym budżecie
+        // odczytów stały klient widzi saldo i może płacić punktami, zamiast 503 (III.A3).
+        balanceStaleTtlMs: readInt(env, "LOYALTY_BALANCE_STALE_SECONDS", 7_200, 0) * 1000,
         noCardCacheTtlMs: readInt(env, "LOYALTY_NO_CARD_CACHE_SECONDS", 10, 0) * 1000,
         // Domyślnie wyłączone: nowy e-mail = 1000 pkt bez wywołania (oszczędza limit 100/h).
         lookupUnknownCards: readBool(env, "LOYALTY_LOOKUP_UNKNOWN_CARDS", false),
@@ -264,7 +279,12 @@ export function loadConfig(env: Env = process.env): AppConfig {
       intervalMs: readInt(env, "POINTS_SWEEP_INTERVAL_MS", 2_000, 100),
       batchSize: readInt(env, "POINTS_SWEEP_BATCH", 20, 1),
     },
+    waitlist: {
+      enabled: readBool(env, "WAITLIST_ENABLED", true),
+      intervalMs: readInt(env, "WAITLIST_INTERVAL_MS", 1_000, 100),
+    },
     resend: {
+      webhookSecret: env.RESEND_WEBHOOK_SECRET?.trim() || null,
       apiKey: env.RESEND_API_KEY?.trim() || null,
       from: env.RESEND_FROM?.trim() || "PAS Kasa <onboarding@resend.dev>",
       apiUrl: (env.RESEND_API_URL?.trim() || "https://api.resend.com").replace(/\/+$/, ""),
@@ -322,6 +342,14 @@ export function loadConfig(env: Env = process.env): AppConfig {
         capacity: readInt(env, "RATE_LIMIT_POINTS_EMAIL_CAPACITY", 6, 1),
         refillPerSecond: readInt(env, "RATE_LIMIT_POINTS_EMAIL_PER_HOUR", 6, 0) / 3600,
       },
+      // Zapis na listę: 20 na start i 10 na minutę per IP. Prowadzący zapisuje kilka
+      // adresów na scenariusz; zalew 200 różnych adresów w minutę (IV.A3) dostaje ok.
+      // 170×429 z Retry-After, a inny klient zapisuje się bez przeszkód. Odmowy walidacji
+      // (400) oddają żeton.
+      waitlist: {
+        capacity: readInt(env, "RATE_LIMIT_WAITLIST_CAPACITY", 20, 1),
+        refillPerSecond: readInt(env, "RATE_LIMIT_WAITLIST_PER_MINUTE", 10, 0) / 60,
+      },
     },
     bulkhead: {
       waitTimeoutMs: readInt(env, "BULKHEAD_WAIT_MS", 1_000, 10),
@@ -352,6 +380,7 @@ export function mergeConfig(base: AppConfig, override?: DeepPartial<AppConfig>):
     loyalty: { ...base.loyalty, ...override.loyalty },
     pointsSweep: { ...base.pointsSweep, ...override.pointsSweep },
     resend: { ...base.resend, ...override.resend },
+    waitlist: { ...base.waitlist, ...override.waitlist },
     worker: { ...base.worker, ...override.worker },
     overload: { ...base.overload, ...override.overload },
     rateLimit: {
@@ -363,6 +392,7 @@ export function mergeConfig(base: AppConfig, override?: DeepPartial<AppConfig>):
       loyalty: { ...base.rateLimit.loyalty, ...override.rateLimit?.loyalty },
       pointsCheckoutIp: { ...base.rateLimit.pointsCheckoutIp, ...override.rateLimit?.pointsCheckoutIp },
       pointsCheckoutEmail: { ...base.rateLimit.pointsCheckoutEmail, ...override.rateLimit?.pointsCheckoutEmail },
+      waitlist: { ...base.rateLimit.waitlist, ...override.rateLimit?.waitlist },
     },
     bulkhead: {
       ...base.bulkhead,
@@ -445,6 +475,13 @@ export function configWarnings(config: AppConfig): string[] {
     warnings.push(
       "RESEND_API_KEY nie jest ustawiony — maile idą do lokalnego mocka (MAIL_PROVIDER_URL), " +
         "a nie przez Resend.",
+    );
+  }
+  if (config.resend.apiKey && !config.resend.webhookSecret) {
+    warnings.push(
+      "RESEND_WEBHOOK_SECRET nie jest ustawiony — odbity mail z ofertą z listy oczekujących " +
+        "(email.bounced) nie przekaże miejsca dalej przed końcem oferty. Dodaj webhook " +
+        "<adres>/api/webhooks/resend w panelu Resend.",
     );
   }
   if (config.opsEnabled && config.production && !config.opsToken) {

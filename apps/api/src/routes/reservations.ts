@@ -4,6 +4,7 @@ import type {
   CreateReservationResponse,
   LoyaltyResponse,
   PurchaseResponse,
+  ReservationDetailsResponse,
   ReservationStatusResponse,
 } from "@pas/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -35,6 +36,9 @@ export type PointsChargeFactory = (request: FastifyRequest) => {
   charge: (email: string) => void;
   refund: () => void;
 };
+
+/** Klucz checkoutu, gdy klient nie wysłał nagłówka Idempotency-Key. */
+const SERVER_DEFAULT_IDEMPOTENCY_KEY = "server-default";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MAX_NAME = 80;
@@ -70,6 +74,15 @@ export function registerReservationRoutes(
     },
   );
 
+  // Etap IV: ekran płatności otwarty z linku w mailu z ofertą (lista oczekujących).
+  app.get<{ Params: { id: string } }>(
+    "/api/reservations/:id/details",
+    { preHandler: dependencies.readGuards },
+    async (request): Promise<ReservationDetailsResponse> => {
+      return dependencies.bookings.getDetails(readReservationId(request.params.id));
+    },
+  );
+
   // Karta A: saldo punktów klienta. E-mail, który jeszcze nic nie kupił, ma 1000 punktów.
   // E-mail bez mapowania kosztuje jedno wyszukanie karty w Voucherify (karta z panelu/kasy
   // pokazuje prawdziwe saldo); kartę zakładamy dopiero przy pierwszym zapisie punktów.
@@ -92,7 +105,10 @@ export function registerReservationRoutes(
     async (request): Promise<CheckoutResponse> => {
       const reservationId = readReservationId(request.params.id);
       const header = request.headers["idempotency-key"];
-      const key = typeof header === "string" ? header.trim() : "";
+      // Bez nagłówka (np. curl prowadzącego) klucz wyprowadza serwer: jedna otwarta sesja
+      // na rezerwację i tak wraca przy każdej powtórce, więc idempotencja zostaje.
+      // Podany, ale zniekształcony klucz to dalej 400 — klient myśli, że go wysłał.
+      const key = header === undefined ? SERVER_DEFAULT_IDEMPOTENCY_KEY : typeof header === "string" ? header.trim() : "";
       if (!isValidIdempotencyKey(key)) throw new IdempotencyKeyRequiredError();
 
       const points = readPoints(request.body);

@@ -13,7 +13,7 @@ import {
 import { CountingLoyaltyProvider } from "./loyalty-helpers";
 
 /**
- * III.B4: punkty pobrane na sesję porzuconej rezerwacji wracają najpóźniej 15 s po
+ * III.B3: punkty pobrane na sesję porzuconej rezerwacji wracają najpóźniej 15 s po
  * `expiresAt` (zamiatanie co 2 s), a sesji ze zniżką nie da się już opłacić.
  */
 
@@ -86,7 +86,7 @@ async function abandonedWithPoints(): Promise<{ reservationId: string; expiresAt
   return { reservationId, expiresAt, sessionId: lastSession().result.id };
 }
 
-describe("zwrot punktów po wygaśnięciu rezerwacji (III.B4)", () => {
+describe("zwrot punktów po wygaśnięciu rezerwacji (III.B3)", () => {
   it("punkty wracają w kilka sekund po expiresAt: sesja wygaszona w Stripe, saldo 1000, pointsUsed 0", async () => {
     await setup();
     const { reservationId, expiresAt, sessionId } = await abandonedWithPoints();

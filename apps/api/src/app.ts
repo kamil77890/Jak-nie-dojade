@@ -30,6 +30,8 @@ import { registerOpsRoutes } from "./routes/ops";
 import { type PointsChargeFactory, registerReservationRoutes } from "./routes/reservations";
 import { PointsReleaseSweeper } from "./sweeper";
 import { registerWebhookRoutes } from "./routes/webhooks";
+import { registerWaitlistRoutes } from "./routes/waitlist";
+import { WaitlistPromoter, WaitlistService } from "./waitlist";
 import { TicketMailWorker } from "./worker";
 
 export type Clock = () => number;
@@ -62,8 +64,11 @@ export interface AppServices {
   paymentBreaker: CircuitBreaker;
   checkout: CheckoutService;
   worker: TicketMailWorker;
-  /** Zwrot punktów porzuconych sesji (III.B4). */
+  /** Zwrot punktów porzuconych sesji (III.B3). */
   sweeper: PointsReleaseSweeper;
+  /** Etap IV: lista oczekujących i jej cykliczny przebieg. */
+  waitlist: WaitlistService;
+  waitlistPromoter: WaitlistPromoter;
   guards: GuardState;
   mailAdmin: MailAdmin;
   startedAt: number;
@@ -83,6 +88,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   const catalog = new EventCatalog();
   const jobs = new JobQueue(db, clock);
   const bookings = new BookingService(db, catalog, jobs, config.ttlMs, clock);
+  // Etap IV: każde wygaszenie rezerwacji (w tej samej transakcji) przekazuje zwolnione
+  // miejsce pierwszej osobie z listy oczekujących.
+  const waitlist = new WaitlistService({ db, catalog, bookings, jobs, ttlMs: config.ttlMs, clock });
+  bookings.setAfterExpireHook((nowIso) => waitlist.reconcileLocked(nowIso));
   const breaker = new CircuitBreaker({
     failureThreshold: config.mail.breakerFailureThreshold,
     resetTimeoutMs: config.mail.breakerResetMs,
@@ -160,11 +169,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     mailer,
     breaker,
     loyalty,
+    waitlist,
     config,
     clock,
   });
 
-  // III.B4: punkty porzuconych sesji wracają kilka sekund po wygaśnięciu rezerwacji.
+  // IV.B1: bez żadnego ruchu w systemie zwolnione miejsce i tak trafia do kolejki.
+  const waitlistPromoter = new WaitlistPromoter({
+    waitlist,
+    intervalMs: config.waitlist.intervalMs,
+    clock,
+    onError: (error) => app.log.error({ err: error }, "Przebieg listy oczekujących nie powiódł się"),
+  });
+
+  // III.B3: punkty porzuconych sesji wracają kilka sekund po wygaśnięciu rezerwacji.
   const sweeper = new PointsReleaseSweeper({
     checkout,
     intervalMs: config.pointsSweep.intervalMs,
@@ -243,7 +261,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     defaultJsonParser(request, text, done);
   });
 
-  await app.register(cors, { origin: true, methods: ["GET", "POST", "OPTIONS"] });
+  await app.register(cors, { origin: true, methods: ["GET", "POST", "DELETE", "OPTIONS"] });
 
   const globalLimiter = new TokenBucket({
     capacity: config.rateLimit.global.capacity,
@@ -263,6 +281,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   const loyaltyLimiter = new TokenBucket({
     capacity: config.rateLimit.loyalty.capacity,
     refillPerSecond: config.rateLimit.loyalty.refillPerSecond,
+    clock,
+  });
+  const waitlistLimiter = new TokenBucket({
+    capacity: config.rateLimit.waitlist.capacity,
+    refillPerSecond: config.rateLimit.waitlist.refillPerSecond,
     clock,
   });
   const pointsIpLimiter = new TokenBucket({
@@ -372,6 +395,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   };
 
   registerEventRoutes(app, { catalog, bookings, readGuards });
+  registerWaitlistRoutes(app, {
+    waitlist,
+    readGuards,
+    joinGuards: [
+      createRateLimitGuard(waitlistLimiter, config.rateLimit.waitlist.capacity, config, guards, {
+        refundStatuses: REFUNDED_STATUSES,
+      }),
+      createBulkheadGuard(writePool),
+    ],
+    writeGuards: [createBulkheadGuard(writePool)],
+  });
   registerReservationRoutes(app, {
     bookings,
     checkout,
@@ -382,7 +416,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     purchaseGuards,
     pointsCharge,
   });
-  await registerWebhookRoutes(app, { checkout });
+  await registerWebhookRoutes(app, {
+    checkout,
+    waitlist,
+    resendWebhookSecret: config.resend.webhookSecret,
+    clock,
+  });
 
   if (config.opsEnabled) {
     if (config.opsToken) {
@@ -406,6 +445,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
       guards,
       mailAdmin,
       readGuards,
+      waitlist,
+      waitlistPromoter,
       loyalty: () => ({
         provider: loyalty.providerName,
         budget: loyaltyBudget.snapshot(),
@@ -447,6 +488,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   });
 
   app.addHook("onClose", async () => {
+    waitlistPromoter.stop();
     await sweeper.stop();
     await worker.stop();
     if (ownsDb) db.close();
@@ -459,6 +501,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   }
   if (options.startWorker && config.pointsSweep.enabled && checkout.enabled) {
     sweeper.start();
+  }
+  if (options.startWorker && config.waitlist.enabled) {
+    waitlistPromoter.start();
   }
 
   return {
@@ -477,6 +522,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
       checkout,
       worker,
       sweeper,
+      waitlist,
+      waitlistPromoter,
       guards,
       mailAdmin,
       startedAt: clock(),

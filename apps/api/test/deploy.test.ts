@@ -17,6 +17,8 @@ const PAYMENTS_ENV = {
   VOUCHERIFY_APP_TOKEN: "token_test",
   VOUCHERIFY_CAMPAIGN_ID: "camp_test",
   RESEND_API_KEY: "re_test",
+  // Etap IV: webhook Resenda (email.bounced) dla listy oczekujących.
+  RESEND_WEBHOOK_SECRET: "whsec_cGFz",
 };
 
 let ctx: TestContext | undefined;
@@ -70,7 +72,7 @@ describe("konfiguracja wdrożenia", () => {
       reserveCritical: 20,
       reserveCheckout: 55,
       balanceCacheTtlMs: 10_000,
-      balanceStaleTtlMs: 600_000,
+      balanceStaleTtlMs: 7_200_000,
       noCardCacheTtlMs: 10_000,
       lookupUnknownCards: false,
     });

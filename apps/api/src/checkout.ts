@@ -130,7 +130,7 @@ export class CheckoutService {
   }
 
   /**
-   * III.B4: punkty z sesji porzuconej rezerwacji wracają kilka sekund po `expiresAt`,
+   * III.B3: punkty z sesji porzuconej rezerwacji wracają kilka sekund po `expiresAt`,
    * a nie dopiero po `checkout.session.expired` (Stripe nie wygasi sesji wcześniej niż
    * po 30 min). Woła to cyklicznie `PointsReleaseSweeper`.
    *

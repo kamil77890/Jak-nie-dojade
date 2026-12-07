@@ -5,12 +5,16 @@ import type {
   EventDetailResponse,
   EventListItem,
   JobView,
+  JoinWaitlistInput,
+  JoinWaitlistResponse,
   LoyaltyResponse,
   MailMessageView,
   OpsSnapshot,
   OpsStatus,
   PurchaseResponse,
+  ReservationDetailsResponse,
   ReservationStatusResponse,
+  WaitlistEntryResponse,
 } from "@pas/shared";
 
 const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
@@ -118,6 +122,33 @@ export function getLoyalty(email: string): Promise<LoyaltyResponse> {
 /** Karta C: stan rezerwacji po powrocie ze Stripe'a — held, paid albo expired. */
 export function getReservationStatus(reservationId: string): Promise<ReservationStatusResponse> {
   return request<ReservationStatusResponse>(`/api/reservations/${encodeURIComponent(reservationId)}`);
+}
+
+/** Etap IV: dane rezerwacji do ekranu płatności otwartego z linku w mailu z ofertą. */
+export function getReservationDetails(reservationId: string): Promise<ReservationDetailsResponse> {
+  return request<ReservationDetailsResponse>(`/api/reservations/${encodeURIComponent(reservationId)}/details`);
+}
+
+/** Etap IV, karta A: zapis na listę oczekujących wyprzedanego kursu. */
+export function joinWaitlist(eventId: string, input: JoinWaitlistInput): Promise<JoinWaitlistResponse> {
+  return request<JoinWaitlistResponse>(`/api/events/${encodeURIComponent(eventId)}/waitlist`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getWaitlistEntry(waitlistId: string): Promise<WaitlistEntryResponse> {
+  return request<WaitlistEntryResponse>(`/api/waitlist/${encodeURIComponent(waitlistId)}`);
+}
+
+export function leaveWaitlist(waitlistId: string): Promise<WaitlistEntryResponse> {
+  return request<WaitlistEntryResponse>(`/api/waitlist/${encodeURIComponent(waitlistId)}`, { method: "DELETE" });
+}
+
+export function resetWaitlistTest(): Promise<{ ok: boolean; entries: number; reservations: number }> {
+  return request<{ ok: boolean; entries: number; reservations: number }>("/api/ops/waitlist/waitlist-test/reset", {
+    method: "POST",
+  });
 }
 
 export function getOpsSnapshot(): Promise<OpsSnapshot> {

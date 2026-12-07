@@ -112,10 +112,12 @@ describe("etykiety", () => {
 });
 
 describe("fixtures", () => {
-  it("mają 3 kursy, po 2 wagony i 20 miejsc", () => {
-    expect(EVENTS).toHaveLength(3);
+  it("mają 3 kursy demo, po 2 wagony i 20 miejsc, oraz waitlist-test z dwoma miejscami", () => {
+    expect(EVENTS).toHaveLength(4);
     expect(DEMO_SEAT_COUNT).toBe(120);
-    for (const event of EVENTS) {
+    const waitlistTest = EVENTS.find((event) => event.id === "waitlist-test")!;
+    expect(waitlistTest.wagons.flatMap((wagon) => wagon.seats)).toHaveLength(2);
+    for (const event of EVENTS.filter((item) => item.id !== "waitlist-test")) {
       expect(event.wagons).toHaveLength(2);
       for (const wagon of event.wagons) {
         expect(wagon.seats).toHaveLength(20);

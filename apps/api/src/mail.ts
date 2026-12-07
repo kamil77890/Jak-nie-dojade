@@ -5,6 +5,8 @@ export interface TicketMail {
   subject: string;
   text: string;
   reservationId: string;
+  /** Tagi u dostawcy (Resend odsyła je w webhooku), np. `waitlist_id`. */
+  tags?: Record<string, string>;
 }
 
 export interface SendResult {
@@ -114,6 +116,9 @@ export class ResendMailer implements Mailer {
           to: [message.to],
           subject: message.subject,
           text: message.text,
+          ...(message.tags
+            ? { tags: Object.entries(message.tags).map(([name, value]) => ({ name, value })) }
+            : {}),
         }),
         signal: AbortSignal.timeout(this.options.timeoutMs),
       });
