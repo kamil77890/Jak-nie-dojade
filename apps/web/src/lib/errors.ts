@@ -22,6 +22,10 @@ export function describeApiError(error: unknown): string {
     case "EVENT_NOT_FOUND":
     case "EVENT_OR_SEAT_NOT_FOUND":
       return "Nie znaleźliśmy tego kursu albo miejsca. Wróć do rozkładu.";
+    case "EVENT_NOT_SOLD_OUT":
+      return "Na ten kurs są znów wolne miejsca — wybierz miejsce na planie.";
+    case "WAITLIST_ENTRY_NOT_FOUND":
+      return "Nie znaleźliśmy Twojego wpisu na liście oczekujących. Zapisz się jeszcze raz.";
     case "RESERVATION_NOT_FOUND":
       return "Nie znaleźliśmy tej rezerwacji. Zacznij od wyboru miejsca.";
     case "RESERVATION_PAID":

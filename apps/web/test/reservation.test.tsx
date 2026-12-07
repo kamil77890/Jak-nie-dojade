@@ -195,10 +195,11 @@ describe("karta B — licznik", () => {
     expect(screen.getByRole("link", { name: "Wróć do planu wagonu" })).toBeTruthy();
   });
 
-  it("bez danych w sessionStorage mówi, że karta nie zna rezerwacji", () => {
+  it("bez danych w sessionStorage i bez rezerwacji w API mówi, że karta nie zna rezerwacji", async () => {
     stubApi();
     renderAt("/reservations/nieznana");
-    expect(screen.getByText("Ta karta nie pamięta rezerwacji")).toBeTruthy();
+    // Etap IV: najpierw próba wczytania z /details (link z maila z ofertą), 404 → panel.
+    expect(await screen.findByText("Ta karta nie pamięta rezerwacji")).toBeTruthy();
   });
 
   it("po zakupie (np. „Wstecz” z biletu) nie proponuje ponownego zakupu", () => {

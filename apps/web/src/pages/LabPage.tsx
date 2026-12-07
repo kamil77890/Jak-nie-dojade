@@ -18,6 +18,7 @@ import {
   getOpsSnapshot,
   purchaseReservation,
   resetMailbox,
+  resetWaitlistTest,
   retryJob,
   setMailMode,
 } from "../lib/api";
@@ -366,6 +367,53 @@ export function LabPage() {
               limit zamienia nadmiar w 429.
             </p>
           )}
+        </section>
+
+        <section className="lab-card">
+          <header className="lab-card-head">
+            <span className="lab-index">IV</span>
+            <div>
+              <p className="eyebrow">Etap IV</p>
+              <h2>Lista oczekujących (waitlist-test)</h2>
+            </div>
+          </header>
+
+          {status.waitlist ? (
+            <div className="lab-metrics">
+              <div>
+                <span>Czeka</span>
+                <strong>{status.waitlist.waiting}</strong>
+              </div>
+              <div>
+                <span>Z ofertą</span>
+                <strong>{status.waitlist.offered}</strong>
+              </div>
+              <div>
+                <span>Kupili</span>
+                <strong>{status.waitlist.done}</strong>
+              </div>
+              <div>
+                <span>Przegapili</span>
+                <strong>{status.waitlist.missed}</strong>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={Boolean(busy)}
+              aria-busy={busy === "waitlist-reset"}
+              onClick={() => void runAction("waitlist-reset", resetWaitlistTest)}
+            >
+              <Refresh size={15} />
+              Resetuj waitlist-test
+            </button>
+            <p className="text-[14px] text-muted">
+              Zwalnia oba miejsca kursu testowego i czyści jego kolejkę — czysty start kolejnego scenariusza.
+            </p>
+          </div>
         </section>
 
         <section className="lab-card">
