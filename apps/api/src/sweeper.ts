@@ -16,7 +16,7 @@ export interface PointsSweeperSnapshot {
 }
 
 /**
- * Cykliczny zwrot punktów porzuconych sesji (III.B4): co `intervalMs` (domyślnie 2 s)
+ * Cykliczny zwrot punktów porzuconych sesji (III.B3): co `intervalMs` (domyślnie 2 s)
  * `CheckoutService.releaseAbandonedSessionPoints`. Przy TTL rezerwacji 2 min i limicie
  * „najpóźniej 15 s po expiresAt” zostaje zapas na Stripe i Voucherify.
  * Przebiegi się nie nakładają: wolny Stripe opóźnia następny, a nie mnoży wywołań.

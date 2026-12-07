@@ -12,7 +12,7 @@ import {
 import { stubVoucherify, voucherifyConfig } from "./loyalty-helpers";
 
 /**
- * III.X1: awaria Voucherify (unieważniony klucz → 401, 5xx, timeout) przy naliczeniu
+ * Awaria Voucherify (unieważniony klucz → 401, 5xx, timeout) przy naliczeniu
  * punktów albo zaległym zwrocie: mail idzie od razu i raz, job czeka na Voucherify
  * z rosnącym odstępem (do minuty) bez zużywania prób, a po przywróceniu punkty dochodzą.
  */
@@ -55,7 +55,7 @@ function onlyJob() {
   return jobs[0]!;
 }
 
-describe("III.X1 — Voucherify leży, a punkty nie przepadają", () => {
+describe("awaria Voucherify — Voucherify leży, a punkty nie przepadają", () => {
   it("unieważniony klucz (401): bilet i mail od razu, naliczenie czeka bez DLQ, po przywróceniu punkty w ≤ 2 min", async () => {
     const voucherify = stubVoucherify();
     voucherify.state.down = true;

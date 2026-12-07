@@ -85,7 +85,7 @@ export interface AppConfig {
     lookupUnknownCards: boolean;
   };
   /**
-   * Zwrot punktów porzuconych sesji (III.B4): co `intervalMs` sesje z punktami, których
+   * Zwrot punktów porzuconych sesji (III.B3): co `intervalMs` sesje z punktami, których
    * rezerwacja wygasła, są wygaszane w Stripe, a punkty wracają na kartę.
    */
   pointsSweep: {
@@ -265,7 +265,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
         reserveCheckout: readInt(env, "VOUCHERIFY_RESERVE_CHECKOUT", 55, 0),
         // 10 s: zmiana salda w panelu Voucherify jest widoczna w sklepie najpóźniej po 10 s.
         balanceCacheTtlMs: readInt(env, "LOYALTY_BALANCE_CACHE_SECONDS", 10, 0) * 1000,
-        balanceStaleTtlMs: readInt(env, "LOYALTY_BALANCE_STALE_SECONDS", 600, 0) * 1000,
+        // 2 h: każda zmiana salda przechodzi przez nas i nadpisuje cache, więc stare saldo
+        // jest prawdziwe, chyba że ktoś zmienił kartę w panelu. Przy wyczerpanym budżecie
+        // odczytów stały klient widzi saldo i może płacić punktami, zamiast 503 (III.A3).
+        balanceStaleTtlMs: readInt(env, "LOYALTY_BALANCE_STALE_SECONDS", 7_200, 0) * 1000,
         noCardCacheTtlMs: readInt(env, "LOYALTY_NO_CARD_CACHE_SECONDS", 10, 0) * 1000,
         // Domyślnie wyłączone: nowy e-mail = 1000 pkt bez wywołania (oszczędza limit 100/h).
         lookupUnknownCards: readBool(env, "LOYALTY_LOOKUP_UNKNOWN_CARDS", false),

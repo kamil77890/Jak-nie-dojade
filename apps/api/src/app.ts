@@ -64,7 +64,7 @@ export interface AppServices {
   paymentBreaker: CircuitBreaker;
   checkout: CheckoutService;
   worker: TicketMailWorker;
-  /** Zwrot punktów porzuconych sesji (III.B4). */
+  /** Zwrot punktów porzuconych sesji (III.B3). */
   sweeper: PointsReleaseSweeper;
   /** Etap IV: lista oczekujących i jej cykliczny przebieg. */
   waitlist: WaitlistService;
@@ -182,7 +182,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     onError: (error) => app.log.error({ err: error }, "Przebieg listy oczekujących nie powiódł się"),
   });
 
-  // III.B4: punkty porzuconych sesji wracają kilka sekund po wygaśnięciu rezerwacji.
+  // III.B3: punkty porzuconych sesji wracają kilka sekund po wygaśnięciu rezerwacji.
   const sweeper = new PointsReleaseSweeper({
     checkout,
     intervalMs: config.pointsSweep.intervalMs,

@@ -37,6 +37,9 @@ export type PointsChargeFactory = (request: FastifyRequest) => {
   refund: () => void;
 };
 
+/** Klucz checkoutu, gdy klient nie wysłał nagłówka Idempotency-Key. */
+const SERVER_DEFAULT_IDEMPOTENCY_KEY = "server-default";
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MAX_NAME = 80;
 const MAX_EMAIL = 160;
@@ -102,7 +105,10 @@ export function registerReservationRoutes(
     async (request): Promise<CheckoutResponse> => {
       const reservationId = readReservationId(request.params.id);
       const header = request.headers["idempotency-key"];
-      const key = typeof header === "string" ? header.trim() : "";
+      // Bez nagłówka (np. curl prowadzącego) klucz wyprowadza serwer: jedna otwarta sesja
+      // na rezerwację i tak wraca przy każdej powtórce, więc idempotencja zostaje.
+      // Podany, ale zniekształcony klucz to dalej 400 — klient myśli, że go wysłał.
+      const key = header === undefined ? SERVER_DEFAULT_IDEMPOTENCY_KEY : typeof header === "string" ? header.trim() : "";
       if (!isValidIdempotencyKey(key)) throw new IdempotencyKeyRequiredError();
 
       const points = readPoints(request.body);

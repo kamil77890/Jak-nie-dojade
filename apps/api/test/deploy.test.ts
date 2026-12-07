@@ -72,7 +72,7 @@ describe("konfiguracja wdrożenia", () => {
       reserveCritical: 20,
       reserveCheckout: 55,
       balanceCacheTtlMs: 10_000,
-      balanceStaleTtlMs: 600_000,
+      balanceStaleTtlMs: 7_200_000,
       noCardCacheTtlMs: 10_000,
       lookupUnknownCards: false,
     });

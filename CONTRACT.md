@@ -301,7 +301,7 @@ Odmowy `checkout`:
 
 Odmowy webhooka: `400 INVALID_SIGNATURE` (brak lub zły podpis), `503 PAYMENTS_UNAVAILABLE` (brak kluczy), `500` gdy zwrot się nie udał — Stripe ponowi dostawę.
 
-### 10.2 Idempotencja (obowiązkowa)
+### 10.2 Idempotencja
 
 | Miejsce | Klucz | Efekt |
 | --- | --- | --- |
@@ -311,6 +311,8 @@ Odmowy webhooka: `400 INVALID_SIGNATURE` (brak lub zły podpis), `503 PAYMENTS_U
 | API → Stripe (zwrot) | `pas-refund-<sessionId>` | ponowiony webhook nie zwróci pieniędzy dwa razy |
 | Stripe → webhook | `event.id` w tabeli `stripe_events` | ponowna dostawa tego samego zdarzenia nic nie zmienia |
 | rezerwacja ↔ sesja | `paid_session_id` | drugie zdarzenie tej samej sesji (np. `async_payment_succeeded`) to powtórka, nie druga zapłata |
+
+Brak nagłówka `Idempotency-Key` (np. `curl` bez nagłówka) nie jest odmową: serwer bierze klucz `server-default`. Jedna otwarta sesja na rezerwację i tak wraca przy każdej powtórce, więc idempotencja zostaje. Podany, ale zniekształcony klucz (za krótki, ze spacjami) nadal dostaje `400 IDEMPOTENCY_KEY_REQUIRED`.
 
 Dodatkowo: jedna otwarta sesja na rezerwację. Nowy klucz przy wciąż otwartej sesji dostaje jej `url` (o ile liczba punktów się nie zmieniła — §11.2), a równoległe requesty o sesję są szeregowane per rezerwacja — klient nie ma dwóch sesji do opłacenia.
 
@@ -564,7 +566,7 @@ Pełny zakup:
 | Scenariusz | wywołania | zmiana względem poprzedniej wersji |
 | --- | --- | --- |
 | nowy klient przez UI: saldo → checkout 1000 pkt → zapłata → naliczenie | 0 + 1 + 1 = **2** | saldo bez wywołania; bonus łączony z pierwszą korektą (1000 − 1000 = 0 → bez korekty) |
-| stały klient przez UI z punktami | 0–1 + 2 + 1 = **3–4** | świeży odczyt zamiast wstępnego sprawdzenia z cache (III.B3); bez `GET` tuż przed — bez zmian |
+| stały klient przez UI z punktami | 0–1 + 2 + 1 = **3–4** | świeży odczyt zamiast wstępnego sprawdzenia z cache (III.B2); bez `GET` tuż przed — bez zmian |
 | nowy klient płacący kartą | 0 + 0 + 2 = **2** | karta + jedna korekta `bonus + punkty za zakup` |
 | stały klient płacący kartą | 0–1 + 0 + 1 = **1–2** | bez zmian |
 | porzucona rezerwacja z punktami (nowy klient) | 1 + 3 + 1 = **5** | zwrot w 15 s zamiast po 31 min, ten sam koszt |
@@ -591,3 +593,60 @@ Rozważone i odrzucone: bonus i pierwsze pobranie w jednej korekcie (`+1000 − 
 - `GET /api/reservations/:id` przed opłaceniem nie ma `pointsEarned`; `pointsUsed` pokazuje punkty pobrane i niezwrócone.
 - Mail (Resend lub mock w dev) zawiera bilet i podsumowanie: kartą, punktami, zebrane punkty.
 - Wszystkie testy Etapów I–II przechodzą (`pnpm test`), a typecheck jest czysty.
+
+## 12. Etap IV — lista oczekujących
+
+Na wyprzedanym kursie klient zapisuje się e-mailem na listę oczekujących. Gdy miejsce się zwolni, pierwsza osoba z kolejki dostaje je jako **zwykłą rezerwację z Etapu I** (ten sam TTL — w trybie testowym 2 min) i mail z linkiem do zapłaty (kartą albo częściowo punktami). Nie zapłaci albo mail nie dojdzie → status `missed`, a miejsce dostaje następna osoba. Szczegóły wdrożenia i mapowanie kryteriów: `docs/ETAP_IV_STATUS.md`.
+
+### 12.1 Endpointy
+
+| Endpoint | Odpowiedź | Odmowy |
+| --- | --- | --- |
+| `GET /api/events` | pozycje mają dodatkowo `soldOut`; lista zawiera `waitlist-test` (dokładnie 2 miejsca: `1-1`, `1-2`) | — |
+| `GET /api/events/:id` | dodatkowo `soldOut: true`, gdy każde miejsce jest kupione albo ma ważną rezerwację | `404 EVENT_NOT_FOUND` |
+| `POST /api/events/:id/waitlist` `{ email, customerName }` | `201 { waitlistId, position }` (`position` od 1); powtórny zapis tego samego e-maila (po kolei albo równolegle) → `200` z tym samym `waitlistId` i pozycją | `400 VALIDATION_ERROR` (pusty/zły e-mail), `404 EVENT_NOT_FOUND`, `409 EVENT_NOT_SOLD_OUT`, `429 RATE_LIMITED` z `Retry-After` |
+| `GET /api/waitlist/:id` | `{ waitlistId, eventId, status, position, reservationId?, offerExpiresAt? }` | `404 WAITLIST_ENTRY_NOT_FOUND` |
+| `DELETE /api/waitlist/:id` | `200` ze stanem po wypisaniu (`left`); powtórka też `200`; `done`/`missed` zostają bez zmian | `404 WAITLIST_ENTRY_NOT_FOUND` |
+| `GET /api/reservations/:id/details` | `{ reservationId, eventId, seatId, customerName, email, expiresAt, amount, status }` — ekran płatności otwarty z linku w mailu | `404 RESERVATION_NOT_FOUND` |
+| `POST /api/webhooks/resend` | `200 { received: true }`; podpis Svix (`svix-id`, `svix-timestamp`, `svix-signature`) | `400 INVALID_SIGNATURE`, `503 MAIL_UNAVAILABLE` (brak `RESEND_WEBHOOK_SECRET`) |
+| `POST /api/ops/waitlist/waitlist-test/reset` (panel ops) | czyści listę i rezerwacje wydarzenia testowego | `400` dla innych wydarzeń |
+
+Statusy wpisu: `waiting` (czeka; `position` = miejsce w kolejce), `offered` (ma rezerwację `reservationId` do `offerExpiresAt`), `done` (kupił bilet), `missed` (nie zapłacił na czas albo mail nie doszedł), `left` (wypisał się). Przy statusach innych niż `waiting` `position` wynosi `0`. `customerName` jest opcjonalne — bez niego rezerwacja z oferty dostaje część adresu przed `@`.
+
+### 12.2 Kontrakt wewnętrzny (decyzje lidera)
+
+- **Karta B → karta C:** oferta i job `send-waitlist-offer` powstają w **jednej transakcji** (`BEGIN IMMEDIATE`) razem z rezerwacją. Worker wysyła mail przez Resend (`Idempotency-Key` = id joba, tag `waitlist_id`) i zapisuje `offer_email_id`.
+- **Karta C → karta B:** webhook Resenda `email.bounced` (i `email.failed`) znajduje wpis po `email_id` (albo tagu `waitlist_id`) i woła `WaitlistService.markBounced`: `missed`, rezerwacja wygasa od razu, miejsce dostaje następna osoba — w tej samej transakcji. Trwały błąd wysyłki (np. `422`) działa tak samo. Odbicie maila z biletem (inne `email_id`) niczego nie zmienia.
+- **Kiedy miejsce przechodzi dalej:** `WaitlistService.reconcileLocked` działa (a) w hooku każdego wygaszenia rezerwacji (`BookingService.expireStale` — każdy odczyt i zapis) oraz (b) w `WaitlistPromoter` co 1 s, także bez żadnego ruchu w systemie. Zwolnione miejsce nie ma chwili „wolne dla wszystkich”, dopóki ktoś czeka na liście.
+- **Jedno miejsce = jedna oferta:** cały przebieg w jednej transakcji; unikalny indeks „jedno żywe miejsce na kurs” z Etapu I i „jeden żywy wpis na e-mail i wydarzenie” pilnują reszty.
+- **Kolejność:** `seq` nadawany przy zapisie; pozycja = liczba osób `waiting` z `seq` ≤ mojemu.
+- **Zapłata w chwili wygaśnięcia oferty:** obowiązuje reguła z §10.4 — płatność po `expiresAt` albo za miejsce, które dostała już następna osoba, to zwrot pieniędzy (i punktów). Zawsze jeden właściciel.
+
+### 12.3 Lista zagrożeń: lista oczekujących i Resend
+
+| Zagrożenie | Skutek | Obrona |
+| --- | --- | --- |
+| Nikt nie wysyła żądań po wygaśnięciu rezerwacji | oferta nie wychodzi | `WaitlistPromoter` co 1 s w procesie API (nie Vercel Cron — ten na darmowym planie działa raz dziennie); host musi trzymać proces stale (bez usypiania) |
+| 20 równoległych odczytów w chwili wygaśnięcia | kilka ofert/maili na jedno miejsce | przebieg w jednej transakcji `BEGIN IMMEDIATE`; job w tej samej transakcji co oferta |
+| Dwa miejsca zwalniają się naraz | oba trafiają do jednej osoby | jeden wpis na e-mail; pary „wolne miejsce ↔ kolejna osoba `waiting`” |
+| Mail z ofertą odbity (`bounced@resend.dev`) | kolejka stoi do końca oferty | webhook `email.bounced` → `missed` i oferta dalej w sekundy; bez Resenda (dev) adres testowy odbija od razu |
+| Resend leży | mail nie wychodzi | retry + bezpiecznik + backoff joba; oferta i tak wygasa po TTL i przechodzi dalej |
+| Fałszywy webhook Resenda | ktoś zabiera komuś ofertę | podpis Svix (HMAC-SHA256, tolerancja 5 min) |
+| Osoba z ofertą się wypisuje | miejsce czeka do końca oferty | `DELETE` wygasza jej rezerwację od razu i przekazuje miejsce |
+| Zalew zapisów z jednego IP | kolejka zapchana | limit per IP (20 na start, 10/min) → `429` z `Retry-After`; inne IP bez zmian |
+| Zapłata w chwili wygaśnięcia oferty | dwóch właścicieli albo pieniądze bez biletu | unikalny indeks miejsca; spóźniona płatność → zwrot pieniędzy i punktów (§10.4) |
+
+### 12.4 Kryteria akceptacji Etapu IV
+
+- `GET /api/events` zawiera `waitlist-test` z dwoma miejscami; po zarezerwowaniu obu `GET /api/events/waitlist-test` → `soldOut: true`.
+- Ten sam e-mail zapisany 2× (po kolei i równolegle) → jeden wpis, ten sam `waitlistId` i `position`.
+- Zapis na niewyprzedane (`409`), nieistniejące wydarzenie (`404`), pusty/zły e-mail (`400`), `DELETE` nieistniejącego wpisu (`404`) — nic nie zapisane.
+- 200 zapisów w minutę z jednego IP → `429` z `Retry-After`; inny klient zapisuje się bez problemu.
+- Rezerwacja wygasa i nikt nie wysyła żądań → mail z ofertą do pierwszej osoby w ≤ 2 s (przebieg co 1 s + worker co 250 ms).
+- Oba miejsca zwalniają się naraz → dwie pierwsze osoby dostają po jednym miejscu.
+- 20 równoległych `GET /api/events/waitlist-test` w chwili wygaśnięcia → jedna oferta, jeden mail.
+- Pierwsza osoba nie płaci, druga się wypisała → w ≤ 2 s po `offerExpiresAt` pierwsza ma `missed`, ofertę dostaje trzecia.
+- Osoba z ofertą płaci w chwili wygaśnięcia → bilet dla niej albo zwrot pieniędzy i oferta dla następnej; nigdy dwóch właścicieli.
+- Pierwsza osoba ma `bounced@resend.dev` → po webhooku `email.bounced` jej status to `missed`, a ofertę dostaje następna.
+- Wszystkie testy Etapów I–III przechodzą, typecheck jest czysty.
+

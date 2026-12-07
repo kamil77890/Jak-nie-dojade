@@ -105,20 +105,27 @@ describe("GET /api/reservations/:id", () => {
 });
 
 describe("karta A — POST /api/reservations/:id/checkout", () => {
-  it("bez Idempotency-Key odmawia 400 i nie woła Stripe'a", async () => {
+  it("zniekształcony Idempotency-Key → 400 bez Stripe'a; brak nagłówka → klucz serwera i ta sama sesja", async () => {
     ctx = await createTestContext();
     const { reservationId } = await reserve();
-
-    const missing = await startCheckout(ctx, reservationId, null);
-    expect(missing.statusCode).toBe(400);
-    expect(missing.json()).toEqual({ error: "IDEMPOTENCY_KEY_REQUIRED", message: expect.any(String) });
 
     const tooShort = await startCheckout(ctx, reservationId, "abc");
     expect(tooShort.statusCode).toBe(400);
     const withSpace = await startCheckout(ctx, reservationId, "klucz z spacjami");
     expect(withSpace.statusCode).toBe(400);
-
+    expect(withSpace.json()).toEqual({ error: "IDEMPOTENCY_KEY_REQUIRED", message: expect.any(String) });
     expect(ctx.payments.calls).toBe(0);
+
+    // curl bez nagłówka: sesja powstaje, a powtórki (po kolei i równolegle) dostają tę samą.
+    const first = await startCheckout(ctx, reservationId, null);
+    expect(first.statusCode).toBe(200);
+    const [second, third] = await Promise.all([
+      startCheckout(ctx, reservationId, null),
+      startCheckout(ctx, reservationId, null),
+    ]);
+    expect(second.json()).toEqual(first.json());
+    expect(third.json()).toEqual(first.json());
+    expect(ctx.payments.sessions).toHaveLength(1);
   });
 
   it("tworzy sesję z kwotą z rezerwacji, PLN i client_reference_id", async () => {

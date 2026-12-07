@@ -1,8 +1,8 @@
-# PAS / S01 / Etap III — kasa biletowa z punktami, Stripe i Resend
+# PAS / S01 / Etap IV — kasa biletowa z punktami, listą oczekujących, Stripe i Resend
 
 Kasa biletowa w wariancie **Pociąg**: rozkład jazdy, mapa wagonu, rezerwacja miejsca na 15 minut, płatność kartą przez **Stripe Checkout (tryb testowy)**, punkty lojalnościowe w **Voucherify** i bilet z podsumowaniem wysyłany przez **Resend**. Bez logowania.
 
-Etap I realizuje plan z `Plan_Etapu_I_Pociag.pdf` (karty A, B, C). Etap II dokłada płatność: karta A — Checkout, karta B — webhook, karta C — powrót do sklepu (szczegóły i lista zagrożeń w [`CONTRACT.md` §10](CONTRACT.md#10-etap-ii--płatność-stripe-checkout)). Etap III dokłada program lojalnościowy: saldo w Voucherify, płacenie punktami do połowy ceny biletu i mail z podsumowaniem przez Resend ([`CONTRACT.md` §11](CONTRACT.md#11-etap-iii--punkty-lojalnościowe-voucherify-i-mail-resend)). Całość dokłada praktyki z lekcji **E04–E06**:
+Etap I realizuje plan z `Plan_Etapu_I_Pociag.pdf` (karty A, B, C). Etap II dokłada płatność: karta A — Checkout, karta B — webhook, karta C — powrót do sklepu (szczegóły i lista zagrożeń w [`CONTRACT.md` §10](CONTRACT.md#10-etap-ii--płatność-stripe-checkout)). Etap III dokłada program lojalnościowy: saldo w Voucherify, płacenie punktami do połowy ceny biletu i mail z podsumowaniem przez Resend ([`CONTRACT.md` §11](CONTRACT.md#11-etap-iii--punkty-lojalnościowe-voucherify-i-mail-resend)). Etap IV dokłada listę oczekujących: zapis na wyprzedany kurs, oferta miejsca mailem dla pierwszej osoby i przekazanie dalej, gdy nie zapłaci albo mail nie dojdzie ([`CONTRACT.md` §12](CONTRACT.md#12-etap-iv--lista-oczekujących), [`docs/ETAP_IV_STATUS.md`](docs/ETAP_IV_STATUS.md)). Całość dokłada praktyki z lekcji **E04–E06**:
 
 - **E04 — gdy zależność pada:** timeout, retry, circuit breaker, fallback i łagodna degradacja,
 - **E05 — przeciążenie:** rate limiting, load shedding i bulkhead,
@@ -67,7 +67,7 @@ Data ważności dowolna w przyszłości, CVC dowolne trzy cyfry.
 
 Na serwerze zamiast `stripe listen` dodaj w panelu Stripe (tryb testowy) endpoint `https://<twoja-domena>/api/webhooks/stripe` ze zdarzeniami `checkout.session.completed`, `checkout.session.async_payment_succeeded` i `checkout.session.expired`, a jego sekret ustaw jako `STRIPE_WEBHOOK_SECRET`. `PUBLIC_URL` ustaw na publiczny adres sklepu. Nauczyciela dodaj w Stripe jako członka zespołu z rolą tylko do odczytu.
 
-**Idempotencja jest obowiązkowa:** `POST /api/reservations/:id/checkout` bez nagłówka `Idempotency-Key` dostaje `400`. Klient generuje jeden klucz na rezerwację, API wysyła do Stripe'a pochodny klucz przy tworzeniu sesji i przy zwrocie, a webhook księguje każde zdarzenie dokładnie raz.
+**Idempotencja:** klient wysyła nagłówek `Idempotency-Key` (zniekształcony klucz → `400`); bez nagłówka serwer bierze własny klucz, a jedna otwarta sesja na rezerwację i tak wraca przy każdej powtórce. Klient generuje jeden klucz na rezerwację, API wysyła do Stripe'a pochodny klucz przy tworzeniu sesji i przy zwrocie, a webhook księguje każde zdarzenie dokładnie raz.
 
 ## Punkty i maile (Etap III)
 
@@ -81,6 +81,17 @@ Punkty prowadzi **Voucherify** (projekt Sandbox), a bilet i podsumowanie wysyła
 Reguły: 1 punkt = 1 grosz, punktami można zapłacić **najwyżej połowę ceny biletu**, a za każdy pełny złoty zapłacony kartą klient dostaje **10 punktów**. Saldo zawsze czytamy z Voucherify; SQLite pamięta tylko mapowanie e-mail → karta i znaczniki naliczeń. Porzucona sesja Stripe zwraca punkty, a powtórka joba nie nalicza ich drugi raz.
 
 Do demo bez kont Voucherify/Resend ustaw `LOYALTY_PROVIDER=memory` i nie podawaj `RESEND_API_KEY` — testy i cała ścieżka zakupu działają wtedy lokalnie.
+
+## Lista oczekujących (Etap IV)
+
+Kurs testowy `waitlist-test` ma dokładnie dwa miejsca. Po zarezerwowaniu obu `GET /api/events/waitlist-test` zwraca `soldOut: true`, a na stronie kursu pojawia się **Powiadom mnie**.
+
+1. Klient zapisuje się e-mailem (`POST /api/events/:id/waitlist`) i widzi swoje miejsce w kolejce.
+2. Gdy rezerwacja wygaśnie, w ciągu ok. 1–2 s pierwsza osoba dostaje to miejsce jako zwykłą rezerwację (2 min w trybie testowym) i mail z linkiem do zapłaty — także bez żadnego ruchu w systemie (przebieg co 1 s w procesie API).
+3. Nie zapłaci albo mail się odbije (`bounced@resend.dev` + webhook Resenda) → status `missed`, miejsce dostaje następna osoba.
+4. **Wypisz mnie** (`DELETE /api/waitlist/:id`) działa w każdej chwili; osoba z ofertą oddaje miejsce od razu.
+
+Webhook Resenda: w panelu Resend → **Webhooks** dodaj `https://<twoja-domena>/api/webhooks/resend` ze zdarzeniami `email.bounced` i `email.failed`, a sekret ustaw jako `RESEND_WEBHOOK_SECRET`. Lokalnie bez `RESEND_API_KEY` adres `bounced@resend.dev` odbija się od razu. Reset kursu testowego między scenariuszami: przycisk w `/lab` (`POST /api/ops/waitlist/waitlist-test/reset`). Checklista przed testem prowadzącego: [`docs/ETAP_IV_STATUS.md`](docs/ETAP_IV_STATUS.md#przed-testem-checklista-lidera).
 
 ## Wdrożenie: jeden proces, jeden adres
 
