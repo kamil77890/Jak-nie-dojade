@@ -529,6 +529,36 @@ describe("IV.B — miejsce dla pierwszej osoby", () => {
   });
 });
 
+describe("IV.B5 — spóźniony webhook przy pustej kolejce", () => {
+  it("płatność przed offerExpiresAt, webhook po oznaczeniu missed → bilet i status done", async () => {
+    await setup();
+    const [r1] = await sellOut();
+    ctx.services.db
+      .prepare("UPDATE reservations SET expires_at = ? WHERE id <> ? AND event_id = ?")
+      .run(new Date(ctx.now() + 60 * 60_000).toISOString(), r1!.reservationId, EVENT);
+    const only = await joined("delivered+solo@resend.dev");
+    ctx.advance(TTL_MS + 1);
+    ctx.services.waitlistPromoter.runOnce();
+    const offer = await entry(only.waitlistId);
+    await startCheckout(ctx, offer.reservationId!);
+    const session = ctx.payments.sessions.at(-1)!;
+    ctx.advance(TTL_MS + 1);
+    ctx.services.waitlistPromoter.runOnce();
+    expect((await entry(only.waitlistId)).status).toBe("missed");
+    const webhook = await sendWebhook(
+      ctx,
+      checkoutCompletedEvent(ctx, {
+        sessionId: session.result.id,
+        reservationId: offer.reservationId!,
+        amount: session.input.amount,
+        paidAt: Date.parse(offer.offerExpiresAt!) - 500,
+      }),
+    );
+    expect(webhook.statusCode).toBe(200);
+    expect((await entry(only.waitlistId)).status).toBe("done");
+  });
+});
+
 describe("IV.C — powiadomienie", () => {
   it("IV.C1: webhook email.bounced → missed i oferta dla następnej osoby od razu", async () => {
     await setup();

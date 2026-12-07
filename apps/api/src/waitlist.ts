@@ -258,10 +258,12 @@ export class WaitlistService {
       `UPDATE reservations SET status = 'expired' WHERE status = 'active' AND expires_at <= ?`,
     ).run(nowIso);
 
-    // 1. Kupione oferty → done.
+    // 1. Kupione oferty → done. Także `missed`: płatność zrobiona przed `offerExpiresAt`
+    // (czas Stripe'a ma sekundową dokładność) może dojść, gdy wpis jest już oznaczony,
+    // a miejsca nikt nie przejął — wtedy bilet jest ważny i wpis musi to pokazać.
     db.prepare(
-      `UPDATE waitlist_entries SET status = 'done', updated_at = ?
-       WHERE status = 'offered' AND reservation_id IN
+      `UPDATE waitlist_entries SET status = 'done', missed_reason = NULL, updated_at = ?
+       WHERE status IN ('offered', 'missed') AND reservation_id IN
          (SELECT id FROM reservations WHERE status = 'purchased')`,
     ).run(nowIso);
 
